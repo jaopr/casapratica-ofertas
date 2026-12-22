@@ -1,0 +1,54 @@
+"""Regras de quando e o que publicar."""
+from datetime import datetime, timedelta
+
+from .categories import is_excluded
+from .config import TZ, Config
+from .db import Database
+from .models import Product
+from .scoring import Score
+
+
+def in_window(now: datetime, cfg: Config) -> bool:
+    return cfg.window_start <= now.astimezone(TZ).hour < cfg.window_end
+
+
+def timing_block(db: Database, channel: str, now: datetime, cfg: Config) -> str:
+    """Motivo para não publicar agora; vazio se puder."""
+    if not in_window(now, cfg):
+        return "fora da janela de horário"
+    count = db.posts_today(channel, now)
+    if count >= cfg.max_posts_per_day:
+        return "limite diário atingido"
+    # A janela é dividida em fatias iguais; cada fatia libera mais um post.
+    local = now.astimezone(TZ)
+    interval = (cfg.window_end - cfg.window_start) * 60 / cfg.max_posts_per_day
+    elapsed = (local.hour - cfg.window_start) * 60 + local.minute
+    if count >= int(elapsed / interval) + 1:
+        return "aguardando o próximo horário do dia"
+    # Se o cron atrasar, recupera aos poucos em vez de publicar em sequência.
+    last = db.last_post(channel)
+    if last and now - datetime.fromisoformat(last["posted_at"]) < timedelta(minutes=interval / 2):
+        return "último post muito recente"
+    return ""
+
+
+def basic_block(p: Product, cfg: Config) -> str:
+    if not p.category:
+        return "fora das categorias de casa"
+    if is_excluded(p.title, cfg.excluded_terms):
+        return "termo excluído"
+    if not cfg.min_price <= p.price <= cfg.max_price:
+        return "fora da faixa de preço"
+    return ""
+
+
+def offer_block(p: Product, score: Score, db: Database, channel: str, now: datetime, cfg: Config) -> str:
+    if score.real_discount is not None and score.real_discount < cfg.min_discount:
+        return f"desconto real de {score.real_discount:.0f}% abaixo do mínimo"
+    if score.total < cfg.min_score:
+        return "score abaixo do mínimo"
+    last = db.last_post(channel, p.id)
+    if last and now - datetime.fromisoformat(last["posted_at"]) < timedelta(days=cfg.repeat_days):
+        if p.price > last["price"] * (1 - cfg.relevant_drop / 100):
+            return "publicado recentemente"
+    return ""

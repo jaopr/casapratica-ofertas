@@ -1,0 +1,99 @@
+name: Robô de ofertas
+
+on:
+  schedule:
+    # Fora do minuto 0, que é horário de pico no GitHub.
+    - cron: "7,37 8-21 * * *"
+      timezone: "America/Sao_Paulo"
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "demo e dry-run não publicam nada"
+        type: choice
+        options: [demo, dry-run, teste, producao]
+        default: dry-run
+
+permissions:
+  contents: write # salvar o banco na branch data
+
+# Um ciclo por vez, para não publicar em dobro nem disputar o banco.
+concurrency:
+  group: robo
+
+jobs:
+  ciclo:
+    # O agendamento só vale depois de criar a variável CRON_ATIVO=true.
+    if: github.event_name == 'workflow_dispatch' || vars.CRON_ATIVO == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MODO: ${{ inputs.modo || 'producao' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      - name: Baixar o banco
+        run: |
+          mkdir -p data
+          # Código 2 = a branch ainda não existe. Outro erro interrompe o ciclo,
+          # para nunca sobrescrever o histórico com um banco vazio.
+          status=0
+          git ls-remote --exit-code --heads origin data > /dev/null || status=$?
+          if [ "$status" -eq 0 ]; then
+            git fetch --depth=1 origin data
+            git show FETCH_HEAD:casapratica.db > data/casapratica.db
+          elif [ "$status" -ne 2 ]; then
+            exit "$status"
+          fi
+
+      - name: Rodar o ciclo
+        id: ciclo
+        run: python -m src.main --mode "$MODO"
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL }}
+          TELEGRAM_TEST_CHANNEL: ${{ secrets.TELEGRAM_TEST_CHANNEL }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+          SHOPEE_APP_ID: ${{ secrets.SHOPEE_APP_ID }}
+          SHOPEE_SECRET: ${{ secrets.SHOPEE_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KILL_SWITCH: ${{ vars.KILL_SWITCH }}
+          MIN_SCORE: ${{ vars.MIN_SCORE }}
+          MAX_POSTS_PER_DAY: ${{ vars.MAX_POSTS_PER_DAY }}
+          MIN_PRICE: ${{ vars.MIN_PRICE }}
+          MAX_PRICE: ${{ vars.MAX_PRICE }}
+          MIN_DISCOUNT: ${{ vars.MIN_DISCOUNT }}
+          WINDOW_START: ${{ vars.WINDOW_START }}
+          WINDOW_END: ${{ vars.WINDOW_END }}
+          REPEAT_DAYS: ${{ vars.REPEAT_DAYS }}
+          RELEVANT_DROP: ${{ vars.RELEVANT_DROP }}
+          MIN_HISTORY_DAYS: ${{ vars.MIN_HISTORY_DAYS }}
+          MANUAL_MAX_AGE_HOURS: ${{ vars.MANUAL_MAX_AGE_HOURS }}
+          EXCLUDED_TERMS: ${{ vars.EXCLUDED_TERMS }}
+          SHOPEE_KEYWORDS: ${{ vars.SHOPEE_KEYWORDS }}
+          GEMINI_ENABLED: ${{ vars.GEMINI_ENABLED }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+
+      - name: Salvar o banco
+        # Também salva se o ciclo falhou: um post pode já ter saído.
+        if: always() && steps.ciclo.outcome != 'skipped' && (env.MODO == 'teste' || env.MODO == 'producao')
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          [ -f data/casapratica.db ] || exit 0
+          # A branch data guarda sempre um único commit, para o repositório não crescer.
+          blob=$(git hash-object -w data/casapratica.db)
+          tree=$(printf '100644 blob %s\tcasapratica.db\n' "$blob" | git mktree)
+          commit=$(git commit-tree "$tree" -m "Atualiza o banco")
+          for tentativa in 1 2 3; do
+            git push --force origin "$commit:refs/heads/data" && exit 0
+            sleep 5
+          done
+          exit 1
