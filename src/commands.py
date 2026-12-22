@@ -51,18 +51,23 @@ def handle(text: str, db: Database, cfg: Config, now: datetime, sent_at: datetim
     return HELP
 
 
-def process(telegram: Telegram, db: Database, cfg: Config, now: datetime) -> None:
+def process(telegram: Telegram, db: Database, cfg: Config, now: datetime) -> tuple[int, int]:
+    """Devolve quantas mensagens chegaram e quantas eram do administrador."""
+    received = accepted = 0
     offset = int(db.get_state("telegram_offset", "0"))
     params = {"offset": offset} if offset else {}
     for update in telegram.call("getUpdates", timeout=0, allowed_updates=["message"], **params):
         db.set_state("telegram_offset", str(update["update_id"] + 1))
         message = update.get("message", {})
+        received += 1
         chat = message.get("chat", {})
         # Qualquer pessoa pode escrever para o bot; só o administrador é atendido.
         if chat.get("type") != "private" or str(chat.get("id")) != cfg.telegram_admin or "text" not in message:
             continue
+        accepted += 1
         reply = handle(message["text"], db, cfg, now, datetime.fromtimestamp(message["date"], TZ))
         try:
             telegram.send_text(cfg.telegram_admin, reply)
         except Exception as error:
             log.warning("Não consegui responder ao comando: %s", error)
+    return received, accepted

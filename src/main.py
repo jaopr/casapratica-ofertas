@@ -1,6 +1,7 @@
 """Um ciclo do robô: coleta, pontua e publica no máximo uma oferta."""
 import argparse
 import logging
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -11,7 +12,7 @@ from .config import ROOT, TZ, Config, load_dotenv
 from .db import Database
 from .models import Product
 from .publishers import whatsapp_manual
-from .publishers.telegram import Telegram, TelegramError
+from .publishers.telegram import Telegram, TelegramError, TelegramUncertain
 from .rules import basic_block, offer_block, timing_block
 from .scoring import Score, score_product
 
@@ -96,7 +97,14 @@ def run(mode: str, cfg: Config, db_path: Path, csv_path: Path, now: datetime,
     try:
         if telegram and not preview:
             try:
-                commands.process(telegram, db, cfg, now)
+                received, accepted = commands.process(telegram, db, cfg, now)
+                if mode == "teste":
+                    bot = telegram.call("getMe")["username"]
+                    log.warning("Conectado ao bot @%s. Mensagens novas: %d, das quais %d do administrador",
+                                bot, received, accepted)
+            except TelegramError as error:
+                # Token ou configuração errada: nada vai funcionar, então a execução precisa ficar vermelha.
+                raise SystemExit(f"O Telegram recusou a leitura de comandos. {error}") from None
             except Exception as error:
                 log.error("Leitura de comandos falhou: %s", error)
 
@@ -133,7 +141,15 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stdout)
     load_dotenv()
-    run(args.mode, Config.from_env(), args.db, args.links, datetime.now(TZ))
+    if os.environ.get("GITHUB_ACTIONS"):
+        # Erros e avisos aparecem no resumo da execução, sem precisar abrir o log.
+        logging.addLevelName(logging.ERROR, "::error::")
+        logging.addLevelName(logging.WARNING, "::warning::")
+    try:
+        run(args.mode, Config.from_env(), args.db, args.links, datetime.now(TZ))
+    except (SystemExit, TelegramError, TelegramUncertain) as error:
+        log.error("%s", error)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

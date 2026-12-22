@@ -35,7 +35,7 @@ class FakeTelegram:
         self.fail, self.updates, self.posts, self.texts = fail, updates, [], []
 
     def call(self, method, **params):
-        return self.updates
+        return {"username": "bot"} if method == "getMe" else self.updates
 
     def publish(self, chat, html, image=""):
         if self.fail:
@@ -270,9 +270,9 @@ def test_only_admin_is_obeyed(db):
         return {"update_id": number, "message": {"chat": {"id": chat, "type": "private"},
                                                  "text": "/pausar", "date": int(NOW.timestamp())}}
     cfg = Config(telegram_admin="1")
-    commands.process(FakeTelegram(updates=[update(5, 999)]), db, cfg, NOW)
+    assert commands.process(FakeTelegram(updates=[update(5, 999)]), db, cfg, NOW) == (1, 0)
     assert not db.get_state("paused") and db.get_state("telegram_offset") == "6"
-    commands.process(FakeTelegram(updates=[update(6, 1)]), db, cfg, NOW)
+    assert commands.process(FakeTelegram(updates=[update(6, 1)]), db, cfg, NOW) == (1, 1)
     assert db.get_state("paused")
 
 
@@ -328,6 +328,14 @@ def test_refused_post_is_forgotten_but_uncertain_is_kept(tmp_path):
 def test_missing_secrets_stop_production(tmp_path):
     with pytest.raises(SystemExit, match="TELEGRAM_CHANNEL"):
         cycle(tmp_path, None, telegram_channel="")
+
+
+def test_bad_token_fails_the_run(tmp_path, monkeypatch):
+    def refuse(*_):
+        raise tg.TelegramError(401, "Unauthorized")
+    monkeypatch.setattr(commands, "process", refuse)
+    with pytest.raises(SystemExit, match="401"):
+        cycle(tmp_path, FakeTelegram())
 
 
 def test_network_error_does_not_leak_token(monkeypatch):
