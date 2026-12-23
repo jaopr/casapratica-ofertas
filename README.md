@@ -13,6 +13,15 @@ A cada 30 minutos, das 8h às 22h (Brasília), o robô:
 
 O banco SQLite fica na branch `data`, criada sozinha na primeira execução em `teste` ou `producao`. **O repositório é público:** código, `links.csv`, banco e logs podem ser vistos por qualquer pessoa. Os Secrets não.
 
+## Estado atual (23/12/2026)
+
+- [x] Código, testes e branch `data` funcionando.
+- [x] Modo `teste` validado no canal privado, com a cópia para o WhatsApp.
+- [ ] Primeiro post em `@casapraticaofertass`.
+- [ ] Agendamento ligado (`CRON_ATIVO`).
+- [ ] Acesso à Open API da Shopee e validação da assinatura.
+- [ ] Programa de afiliados do Mercado Livre.
+
 ## Configuração
 
 ### 1. Telegram
@@ -105,7 +114,7 @@ O mais imediato é criar a variável `KILL_SWITCH=true`. Também funcionam um ar
 
 - **Mercado Livre:** a API recusou consultas sem token e o site bloqueia robôs. As ofertas entram por `/add` ou `links.csv`.
 - **Shopee:** campos conferidos no explorer oficial. A assinatura veio de fonte não oficial e só poderá ser validada com as credenciais.
-- **Agendamento:** o GitHub pode atrasar ou pular execuções, e desliga o cron de repositórios públicos após 60 dias sem atividade. Se parar, reative em Actions.
+- **Agendamento:** o GitHub atrasa e pula execuções. Nas primeiras 29 horas (22 e 23/12), só 5 foram disparadas, em vez de uma a cada 30 minutos. Como cada execução publica no máximo um post, o limite diário pode não ser alcançado. O GitHub também desliga o cron de repositórios públicos após 60 dias sem atividade. Se parar, reative em Actions.
 
 ## Rodar no computador
 
