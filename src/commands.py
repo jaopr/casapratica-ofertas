@@ -6,11 +6,15 @@ from .collectors.manual import build, parse_number
 from .config import TZ, Config
 from .db import Database
 from .publishers.telegram import Telegram
+from .rules import basic_block, offer_block
+from .scoring import score_product
 
 log = logging.getLogger(__name__)
-HELP = """Comandos:
-/add link | título | preço | categoria | nota
-(categoria e nota são opcionais)
+ADD_FORMAT = "/add link | título | preço | categoria | nota | preço anterior | foto"
+HELP = f"""Comandos:
+{ADD_FORMAT}
+(só os três primeiros são obrigatórios; para pular um campo, deixe vazio entre as barras)
+A foto pode ser um link https ou uma imagem enviada com o /add na legenda.
 /status
 /pausar
 /retomar
@@ -19,7 +23,36 @@ Categorias: cozinha, organização, limpeza, decoração, utilidades.
 Eu leio os comandos a cada ciclo, então a resposta pode demorar."""
 
 
-def handle(text: str, db: Database, cfg: Config, now: datetime, sent_at: datetime) -> str:
+def add(rest: str, db: Database, cfg: Config, now: datetime, sent_at: datetime, photo: str) -> str:
+    fields = [f.strip() for f in rest.split("|")]
+    if len(fields) < 3:
+        return f"Formato: {ADD_FORMAT}"
+    link, title, price, category, rating, previous, image = (fields + [""] * 4)[:7]
+    try:
+        if image and not image.startswith("https://"):
+            raise ValueError("a foto precisa ser um link https")
+        image = image or photo
+        previous_price = parse_number(previous) if previous else None
+        # Vale a hora em que você mandou, não a hora em que o robô leu.
+        p = build(link, title, parse_number(price), category, sent_at, previous_price=previous_price,
+                  rating=parse_number(rating) if rating else None, image=image)
+    except ValueError as error:
+        return f"Não adicionei: {error}."
+    if not p.category:
+        return "Não adicionei: não reconheci a categoria. Informe uma após o preço."
+    db.add_manual(p.link, p.title, p.price, p.category, p.rating, sent_at, previous_price, image)
+    reply = [f"Adicionado em {p.category}: {p.title}. Vale por {cfg.manual_max_age_hours:g} h."]
+    if not p.rating:
+        reply.append("⚠️ Faltou a nota: sem ela, o score filtra pouco.")
+    if previous_price is None:
+        reply.append(f"⚠️ Sem o preço anterior, não confiro o desconto mínimo de {cfg.min_discount:g}%.")
+    score = score_product(p, db.past_prices(p.id, now, cfg.history_days), cfg.min_history_days)
+    if reason := basic_block(p, cfg) or offer_block(p, score, db, "telegram", now, cfg):
+        reply.append(f"⚠️ Do jeito que está, não será publicada: {reason}.")
+    return "\n".join(reply)
+
+
+def handle(text: str, db: Database, cfg: Config, now: datetime, sent_at: datetime, photo: str = "") -> str:
     command, _, rest = text.strip().partition(" ")
     command = command.split("@")[0].lower()
     if command == "/pausar":
@@ -34,20 +67,7 @@ def handle(text: str, db: Database, cfg: Config, now: datetime, sent_at: datetim
                 f"Posts hoje: {db.posts_today('telegram', now)} de {cfg.max_posts_per_day}\n"
                 f"Score mínimo: {cfg.min_score:g}")
     if command == "/add":
-        fields = [f.strip() for f in rest.split("|")]
-        if len(fields) < 3:
-            return "Formato: /add link | título | preço | categoria | nota"
-        fields += [""] * (5 - len(fields))
-        try:
-            rating = parse_number(fields[4]) if fields[4] else None
-            # Vale a hora em que você mandou, não a hora em que o robô leu.
-            p = build(fields[0], fields[1], parse_number(fields[2]), fields[3], sent_at, rating=rating)
-        except ValueError as error:
-            return f"Não adicionei: {error}."
-        if not p.category:
-            return "Não adicionei: não reconheci a categoria. Informe uma após o preço."
-        db.add_manual(p.link, p.title, p.price, p.category, p.rating, sent_at)
-        return f"Adicionado em {p.category}: {p.title}. Vale por {cfg.manual_max_age_hours:g} h."
+        return add(rest, db, cfg, now, sent_at, photo)
     return HELP
 
 
@@ -62,10 +82,13 @@ def process(telegram: Telegram, db: Database, cfg: Config, now: datetime) -> tup
         received += 1
         chat = message.get("chat", {})
         # Qualquer pessoa pode escrever para o bot; só o administrador é atendido.
-        if chat.get("type") != "private" or str(chat.get("id")) != cfg.telegram_admin or "text" not in message:
+        text = message.get("text") or message.get("caption")
+        if chat.get("type") != "private" or str(chat.get("id")) != cfg.telegram_admin or not text:
             continue
         accepted += 1
-        reply = handle(message["text"], db, cfg, now, datetime.fromtimestamp(message["date"], TZ))
+        # O file_id só funciona com o token deste bot, então pode ficar no banco público.
+        photo = message["photo"][-1]["file_id"] if message.get("photo") else ""
+        reply = handle(text, db, cfg, now, datetime.fromtimestamp(message["date"], TZ), photo)
         try:
             telegram.send_text(cfg.telegram_admin, reply)
         except Exception as error:

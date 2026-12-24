@@ -46,6 +46,8 @@ jobs:
           if [ "$status" -eq 0 ]; then
             git fetch --depth=1 origin data
             git show FETCH_HEAD:casapratica.db > data/casapratica.db
+            # Banco com defeito para o ciclo aqui, antes de publicar algo que não seria registrado.
+            python -m src.db data/casapratica.db
           elif [ "$status" -ne 2 ]; then
             exit "$status"
           fi
@@ -88,6 +90,8 @@ jobs:
           GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: |
           [ -f data/casapratica.db ] || exit 0
+          # Se falhar, o passo para aqui e a branch data continua com a última versão boa.
+          python -m src.db data/casapratica.db
           # A branch data guarda sempre um único commit, para o repositório não crescer.
           blob=$(git hash-object -w data/casapratica.db)
           tree=$(printf '100644 blob %s\tcasapratica.db\n' "$blob" | git mktree)

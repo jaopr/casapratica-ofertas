@@ -62,9 +62,9 @@ class Config:
     gemini_model: str = "gemini-3.5-flash-lite"
     min_score: float = 70
     max_posts_per_day: int = 8
-    min_price: float = 20
+    min_price: float = 15
     max_price: float = 300
-    min_discount: float = 15
+    min_discount: float = 20
     window_start: int = 8
     window_end: int = 22
     repeat_days: int = 7
@@ -90,9 +90,9 @@ class Config:
             gemini_model=_text("GEMINI_MODEL", cls.gemini_model),
             min_score=_number("MIN_SCORE", 70),
             max_posts_per_day=int(_number("MAX_POSTS_PER_DAY", 8)),
-            min_price=_number("MIN_PRICE", 20),
+            min_price=_number("MIN_PRICE", 15),
             max_price=_number("MAX_PRICE", 300),
-            min_discount=_number("MIN_DISCOUNT", 15),
+            min_discount=_number("MIN_DISCOUNT", 20),
             window_start=int(_number("WINDOW_START", 8)),
             window_end=int(_number("WINDOW_END", 22)),
             repeat_days=int(_number("REPEAT_DAYS", 7)),

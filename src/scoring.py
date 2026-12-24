@@ -6,7 +6,7 @@ from statistics import median
 from .models import Product
 
 WEIGHTS = {"desconto": 25, "avaliações": 20, "vendas": 15, "comissão": 20, "relevância": 10, "qualidade": 10}
-# Sem histórico, só resta o desconto que a loja declara: pesa bem menos.
+# Sem histórico, só resta o desconto declarado pela loja ou por você: pesa bem menos.
 UNVERIFIED_DISCOUNT_WEIGHT = 10
 
 FULL_DISCOUNT = 40  # % que vale nota máxima
@@ -25,11 +25,16 @@ def clamp(value: float) -> float:
     return max(0.0, min(1.0, value))
 
 
+def discount_percent(before: float, now: float) -> float:
+    # Arredonda para que 20% exatos não virem 19,9999% e caiam no filtro.
+    return round((before - now) / before * 100, 2)
+
+
 def real_discount(price: float, past: list[float], min_days: int) -> float | None:
     if not past or len(past) < min_days:
         return None
     reference = median(past)
-    return (reference - price) / reference * 100
+    return discount_percent(reference, price)
 
 
 def ad_quality(p: Product) -> float:

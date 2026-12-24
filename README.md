@@ -11,7 +11,7 @@ A cada 30 minutos, das 8h às 22h (Brasília), o robô:
 3. registra os preços, pontua de 0 a 100 e descarta o que não passa nos filtros;
 4. publica **no máximo uma** oferta, a melhor, respeitando o limite do dia.
 
-O banco SQLite fica na branch `data`, criada sozinha na primeira execução em `teste` ou `producao`. **O repositório é público:** código, `links.csv`, banco e logs podem ser vistos por qualquer pessoa. Os Secrets não.
+O banco SQLite fica na branch `data`, criada sozinha na primeira execução em `teste` ou `producao`. Ele é checado antes do ciclo e antes de salvar: com defeito, a execução falha e a última versão boa é mantida. **O repositório é público:** código, `links.csv`, banco e logs podem ser vistos por qualquer pessoa. Os Secrets não.
 
 ## Estado atual (23/12/2026)
 
@@ -56,8 +56,8 @@ Na aba **Variables** da mesma tela. Só crie o que quiser mudar.
 | `KILL_SWITCH` | desligado | `true` pausa toda a publicação |
 | `MIN_SCORE` | 70 | nota mínima |
 | `MAX_POSTS_PER_DAY` | 8 | posts por dia |
-| `MIN_PRICE`, `MAX_PRICE` | 20, 300 | faixa de preço |
-| `MIN_DISCOUNT` | 15 | desconto real mínimo (%), só com histórico |
+| `MIN_PRICE`, `MAX_PRICE` | 15, 300 | faixa de preço |
+| `MIN_DISCOUNT` | 20 | desconto mínimo (%): o real ou, sem histórico, o declarado |
 | `WINDOW_START`, `WINDOW_END` | 8, 22 | horário; para ampliar, mude também o cron em `robo.yml` |
 | `REPEAT_DAYS` | 7 | dias sem repetir o produto |
 | `RELEVANT_DROP` | 10 | queda (%) que permite repetir antes |
@@ -75,10 +75,12 @@ Gere o link de afiliado no painel da loja. Links comuns de produto são recusado
 **Pelo Telegram (mais prático)**, no privado do bot:
 
 ```
-/add https://link-de-afiliado | Organizador de gaveta | 39,90 | organização | 4,8
+/add https://link-de-afiliado | Organizador de gaveta | 39,90 | organização | 4,8 | 59,90 | https://link-da-foto
 ```
 
-Categoria e nota são opcionais. Outros comandos: `/status`, `/pausar`, `/retomar`. O bot responde no ciclo seguinte.
+A ordem é link, título, preço, categoria, nota, preço anterior e foto. Só os três primeiros são obrigatórios; para pular um campo, deixe-o vazio entre as barras. Em vez do link da foto, você pode enviar a imagem com o `/add` na legenda.
+
+O preço anterior serve para conferir o desconto mínimo e não aparece no post. A resposta avisa quando faltam a nota ou o preço anterior e quando a oferta não passaria nos filtros. Outros comandos: `/status`, `/pausar`, `/retomar`. O bot responde no ciclo seguinte.
 
 **Pelo `links.csv`:**
 
@@ -94,7 +96,9 @@ https://link-de-afiliado,Organizador de gaveta,"39,90",organização,2026-12-22 
 Desconto real 25, avaliações 20, vendas 15, comissão 20, relevância 10, qualidade do anúncio 10.
 
 - Dado ausente sai da conta e o peso é redistribuído. Por isso, uma oferta manual com poucos dados tende a ter nota alta: nesse caso, o filtro é a sua escolha.
-- O desconto real compara o preço com a mediana dos últimos 30 dias. Sem 7 dias de histórico, vale o desconto declarado pela loja, com peso 10, e o post não cita porcentagem.
+- O desconto real compara o preço com a mediana dos últimos 30 dias. Sem 7 dias de histórico, vale o desconto declarado (pela loja ou pelo preço anterior do `/add`), com peso 10, e o post não cita porcentagem.
+- Nos dois casos, abaixo de `MIN_DISCOUNT` a oferta é descartada. Oferta manual sem histórico nem preço anterior passa sem essa conferência.
+- Um produto conta como repetido se tiver o mesmo identificador ou, na mesma loja, as mesmas palavras no título. O mesmo produto com outro link **e** outro título ainda passa como novo: use sempre o título da loja.
 
 ## Validação
 

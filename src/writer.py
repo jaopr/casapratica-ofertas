@@ -11,7 +11,7 @@ from .models import Product
 from .scoring import Score
 
 log = logging.getLogger(__name__)
-NOTICE = "Link de afiliado. Preço no momento da postagem."
+NOTICE = "Link de afiliado. Preço e disponibilidade sujeitos a alterações."
 STORES = {"shopee": "Shopee", "mercadolivre": "Mercado Livre"}
 PHRASES = {
     "cozinha": ["Uma mão na roda para o dia a dia na cozinha.", "Para deixar a cozinha mais prática."],

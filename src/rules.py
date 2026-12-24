@@ -1,7 +1,7 @@
 """Regras de quando e o que publicar."""
 from datetime import datetime, timedelta
 
-from .categories import is_excluded
+from .categories import is_excluded, words
 from .config import TZ, Config
 from .db import Database
 from .models import Product
@@ -43,12 +43,17 @@ def basic_block(p: Product, cfg: Config) -> str:
 
 
 def offer_block(p: Product, score: Score, db: Database, channel: str, now: datetime, cfg: Config) -> str:
-    if score.real_discount is not None and score.real_discount < cfg.min_discount:
-        return f"desconto real de {score.real_discount:.0f}% abaixo do mínimo"
+    # Sem histórico, vale o desconto declarado. Oferta manual sem preço anterior não tem nenhum dos dois.
+    kind, discount = ("real", score.real_discount) if score.real_discount is not None \
+        else ("declarado", p.claimed_discount)
+    if discount is not None and discount < cfg.min_discount:
+        return f"desconto {kind} de {discount:.1f}% abaixo do mínimo"
     if score.total < cfg.min_score:
         return "score abaixo do mínimo"
-    last = db.last_post(channel, p.id)
-    if last and now - datetime.fromisoformat(last["posted_at"]) < timedelta(days=cfg.repeat_days):
-        if p.price > last["price"] * (1 - cfg.relevant_drop / 100):
-            return "publicado recentemente"
+    # Links curtos diferentes podem levar ao mesmo produto, então o título também conta.
+    last = next((post for post in db.posts_since(channel, now - timedelta(days=cfg.repeat_days))
+                 if post["product_id"] == p.id
+                 or post["store"] == p.store and words(post["title"]) == words(p.title)), None)
+    if last and p.price > last["price"] * (1 - cfg.relevant_drop / 100):
+        return "publicado recentemente"
     return ""

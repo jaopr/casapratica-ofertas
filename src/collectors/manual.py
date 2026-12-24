@@ -15,6 +15,7 @@ from ..categories import classify, match_category
 from ..config import TZ, Config
 from ..db import Database
 from ..models import Product
+from ..scoring import discount_percent
 from .shopee import PRODUCT_URL, ShopeeClient
 
 log = logging.getLogger(__name__)
@@ -63,18 +64,24 @@ def parse_number(text: str) -> float:
         raise InvalidOffer(f"número inválido: {text!r}") from None
 
 
-def build(link: str, title: str, price: float, category: str, checked_at: datetime, **extra) -> Product:
+def build(link: str, title: str, price: float, category: str, checked_at: datetime,
+          rating: float | None = None, previous_price: float | None = None, **extra) -> Product:
     store = require_affiliate(link)
     if not title.strip():
         raise InvalidOffer("falta o título")
     if price <= 0:
         raise InvalidOffer("o preço precisa ser maior que zero")
+    if rating is not None and not 0 <= rating <= 5:
+        raise InvalidOffer("a nota precisa ficar entre 0 e 5")
+    if previous_price is not None and previous_price <= price:
+        raise InvalidOffer("o preço anterior precisa ser maior que o atual")
     if category.strip() and not match_category(category):
         raise InvalidOffer(f"categoria desconhecida: {category}")
     match = ML_ID.search(link) if store == "mercadolivre" else None
     key = f"MLB{match[1]}" if match else hashlib.sha256(link.encode()).hexdigest()[:16]
     return Product(id=f"{store}:{key}", store=store, title=title.strip(), price=price, link=link,
-                   category=match_category(category) or classify(title), checked_at=checked_at, **extra)
+                   category=match_category(category) or classify(title), checked_at=checked_at, rating=rating,
+                   claimed_discount=discount_percent(previous_price, price) if previous_price else None, **extra)
 
 
 def is_fresh(p: Product, now: datetime, cfg: Config) -> bool:
@@ -130,6 +137,7 @@ def collect_csv(path: Path, client: ShopeeClient | None, now: datetime, cfg: Con
 
 def collect_telegram(db: Database, now: datetime, cfg: Config) -> list[Product]:
     products = [build(r["link"], r["title"], r["price"], r["category"],
-                      datetime.fromisoformat(r["checked_at"]), rating=r["rating"])
+                      datetime.fromisoformat(r["checked_at"]), rating=r["rating"],
+                      previous_price=r["previous_price"], image=r["image"])
                 for r in db.manual_offers()]
     return [p for p in products if is_fresh(p, now, cfg)]

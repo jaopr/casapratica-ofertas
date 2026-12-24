@@ -1,5 +1,6 @@
 """SQLite. O arquivo fica em uma branch pública: não gravar segredos nem chat_id."""
 import sqlite3
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -18,9 +19,28 @@ CREATE TABLE IF NOT EXISTS posts (
     posted_at TEXT NOT NULL, price REAL NOT NULL, score REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS manual_offers (
     link TEXT PRIMARY KEY, title TEXT NOT NULL, price REAL NOT NULL,
-    category TEXT NOT NULL, rating REAL, checked_at TEXT NOT NULL);
+    category TEXT NOT NULL, rating REAL, checked_at TEXT NOT NULL,
+    previous_price REAL, image TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+TABLES = {"products", "price_history", "posts", "manual_offers", "state"}
+
+
+def check(path: Path) -> str:
+    """Problema encontrado no arquivo; vazio se estiver íntegro. Não altera nada."""
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            result = conn.execute("PRAGMA integrity_check").fetchone()[0]
+            found = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            conn.close()
+    except sqlite3.Error as error:
+        return str(error)
+    if result != "ok":
+        return result
+    missing = TABLES - found
+    return f"faltam tabelas: {', '.join(sorted(missing))}" if missing else ""
 
 
 def iso(moment: datetime) -> str:
@@ -34,7 +54,15 @@ class Database:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
+        self._prepare()
+
+    def _prepare(self) -> None:
         self.conn.executescript(SCHEMA)
+        # Bancos criados antes destas colunas.
+        columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(manual_offers)")}
+        for name, kind in (("previous_price", "REAL"), ("image", "TEXT NOT NULL DEFAULT ''")):
+            if name not in columns:
+                self.conn.execute(f"ALTER TABLE manual_offers ADD COLUMN {name} {kind}")
 
     @classmethod
     def in_memory_copy(cls, path: Path) -> "Database":
@@ -44,7 +72,7 @@ class Database:
             source = sqlite3.connect(path)
             source.backup(copy.conn)
             source.close()
-            copy.conn.executescript(SCHEMA)
+            copy._prepare()
         return copy
 
     def close(self) -> None:
@@ -67,10 +95,17 @@ class Database:
             (product_id, (today - timedelta(days=days)).isoformat(), today.isoformat()))
         return [row["price"] for row in rows]
 
-    def last_post(self, channel: str, product_id: str | None = None) -> sqlite3.Row | None:
+    def last_post(self, channel: str) -> sqlite3.Row | None:
         return self.conn.execute(
-            "SELECT * FROM posts WHERE channel=? AND (? IS NULL OR product_id=?) "
-            "ORDER BY posted_at DESC, id DESC LIMIT 1", (channel, product_id, product_id)).fetchone()
+            "SELECT * FROM posts WHERE channel=? ORDER BY posted_at DESC, id DESC LIMIT 1", (channel,)).fetchone()
+
+    def posts_since(self, channel: str, since: datetime) -> list[sqlite3.Row]:
+        """Do mais novo para o mais antigo, com a loja e o título do produto."""
+        return self.conn.execute(
+            "SELECT posts.*, products.store, products.title FROM posts "
+            "LEFT JOIN products ON products.id = posts.product_id "
+            "WHERE channel=? AND posted_at>? ORDER BY posted_at DESC, posts.id DESC",
+            (channel, iso(since))).fetchall()
 
     def posts_today(self, channel: str, now: datetime) -> int:
         midnight = now.astimezone(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -88,10 +123,13 @@ class Database:
         with self.conn:
             self.conn.execute("DELETE FROM posts WHERE id=?", (post_id,))
 
-    def add_manual(self, link, title, price, category, rating, now: datetime) -> None:
+    def add_manual(self, link, title, price, category, rating, now: datetime,
+                   previous_price: float | None = None, image: str = "") -> None:
         with self.conn:
-            self.conn.execute("INSERT OR REPLACE INTO manual_offers VALUES (?,?,?,?,?,?)",
-                              (link, title, price, category, rating, iso(now)))
+            self.conn.execute(
+                "INSERT OR REPLACE INTO manual_offers "
+                "(link, title, price, category, rating, checked_at, previous_price, image) VALUES (?,?,?,?,?,?,?,?)",
+                (link, title, price, category, rating, iso(now), previous_price, image))
 
     def manual_offers(self) -> list[sqlite3.Row]:
         return self.conn.execute("SELECT * FROM manual_offers").fetchall()
@@ -103,3 +141,9 @@ class Database:
     def set_state(self, key: str, value: str) -> None:
         with self.conn:
             self.conn.execute("INSERT OR REPLACE INTO state VALUES (?,?)", (key, value))
+
+
+if __name__ == "__main__":  # python -m src.db caminho-do-banco
+    if problem := check(Path(sys.argv[1])):
+        sys.exit(f"::error::Banco com problema: {problem}")
+    print("Banco íntegro")

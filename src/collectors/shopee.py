@@ -34,7 +34,7 @@ def parse_node(node: dict) -> Product:
         price=price, link=node["offerLink"], category=classify(node["productName"]),
         image=node.get("imageUrl") or "", rating=float(node.get("ratingStar") or 0) or None,
         sales=node.get("sales"), commission=float(node.get("commissionRate") or 0),
-        claimed_discount=node.get("priceDiscountRate"),
+        claimed_discount=float(node.get("priceDiscountRate") or 0),
         price_varies=float(node.get("priceMax") or price) > price)
 
 

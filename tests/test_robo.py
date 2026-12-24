@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import datetime, timedelta
 
 import pytest
@@ -6,7 +7,7 @@ from src import commands, main, writer
 from src.categories import classify, is_excluded
 from src.collectors import manual, shopee
 from src.config import TZ, Config
-from src.db import Database
+from src.db import Database, check
 from src.models import Product
 from src.publishers import telegram as tg
 from src.rules import basic_block, in_window, offer_block, timing_block
@@ -100,7 +101,61 @@ def test_test_channel_does_not_block_production(db):
 def test_min_score_and_min_discount(db):
     check = lambda score: offer_block(product(), score, db, "telegram", NOW, Config())
     assert check(Score(69.9, {}, None)) and not check(Score(70, {}, None))
-    assert check(Score(90, {}, 14.0)) and not check(Score(90, {}, 15.0))
+    assert check(Score(90, {}, 19.9)) and not check(Score(90, {}, 20.0))
+
+
+@pytest.mark.parametrize("claimed, real, ok", [
+    (0, None, False), (19.9, None, False), (20, None, True), (60, 5.0, False), (0, 25.0, True)])
+def test_claimed_discount_counts_only_without_history(db, claimed, real, ok):
+    reason = offer_block(product(claimed_discount=claimed), Score(90, {}, real), db, "telegram", NOW, Config())
+    assert (reason == "") is ok
+
+
+def test_exact_minimum_discount_is_not_lost_to_rounding():
+    assert real_discount(39.92, [49.90] * 7, 7) == 20
+    assert manual.build(ML_LINK, "Pote", 39.92, "cozinha", NOW, previous_price=49.90).claimed_discount == 20
+
+
+@pytest.mark.parametrize("changes, blocked", [
+    ({"title": "ORGANIZADOR gaveta, bambu"}, True), ({"title": "Organizador Gaveta Acrílico"}, False),
+    ({"store": "mercadolivre"}, False), ({"price": 45}, False)])
+def test_same_title_with_another_link_is_a_repeat(db, changes, blocked):
+    first = product(id="shopee:link1", title="Organizador Gaveta Bambu")
+    db.save_product(first, NOW)
+    db.add_post(first, "telegram", NOW, 90)
+    other = product(**{"id": "shopee:link2", "title": first.title, **changes})
+    reason = offer_block(other, Score(90, {}, None), db, "telegram", NOW + timedelta(days=1), Config())
+    assert (reason == "publicado recentemente") is blocked
+
+
+def test_check_finds_broken_database(tmp_path):
+    path = tmp_path / "x.db"
+    database = Database(path)
+    for number in range(300):
+        database.save_product(product(id=f"shopee:{number}"), NOW)
+    database.close()
+    good = path.read_bytes()
+    assert check(path) == ""
+    path.write_bytes(good[:len(good) // 2])
+    assert check(path)
+    path.write_bytes(b"")
+    assert "faltam tabelas" in check(path)
+    assert check(tmp_path / "nada.db") and not (tmp_path / "nada.db").exists()
+
+
+def test_old_database_gains_new_columns(tmp_path):
+    path = tmp_path / "x.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE manual_offers (link TEXT PRIMARY KEY, title TEXT NOT NULL, price REAL NOT NULL, "
+                 "category TEXT NOT NULL, rating REAL, checked_at TEXT NOT NULL)")
+    conn.execute("INSERT INTO manual_offers VALUES (?,?,?,?,?,?)",
+                 (ML_LINK, "Pote", 40, "cozinha", 4.8, NOW.isoformat()))
+    conn.commit()
+    conn.close()
+    for open_database in (Database.in_memory_copy, Database, Database):
+        database = open_database(path)
+        assert [p.title for p in manual.collect_telegram(database, NOW, Config())] == ["Pote"]
+        database.close()
 
 
 # --- janela e limite diário ---
@@ -148,7 +203,7 @@ def test_daily_limit_resets_next_day(db):
 
 # --- filtros ---
 
-@pytest.mark.parametrize("price, ok", [(19.99, False), (20, True), (300, True), (300.01, False)])
+@pytest.mark.parametrize("price, ok", [(14.99, False), (15, True), (300, True), (300.01, False)])
 def test_price_range(price, ok):
     assert (basic_block(product(price=price), Config()) == "") is ok
 
@@ -171,7 +226,7 @@ def test_messages_have_notice_price_and_link():
     p = product(price=1234.5)
     for text in (writer.telegram_html(p, Score(90, {}, None), "Frase."),
                  writer.whatsapp_text(p, Score(90, {}, None), "Frase.")):
-        assert "Link de afiliado. Preço no momento da postagem." in text
+        assert "Link de afiliado. Preço e disponibilidade sujeitos a alterações." in text
         assert "R$ 1.234,50" in text and p.link in text
         assert "%" not in text
 
@@ -263,6 +318,37 @@ def test_add_pause_and_resume(db):
     assert db.get_state("paused")
     send("/retomar")
     assert not db.get_state("paused")
+
+
+def test_add_with_all_fields(db):
+    reply = commands.handle(f"/add {ML_LINK} | Pote hermético de vidro | 40 | cozinha | 4,8 | 50 | https://img/1.jpg",
+                            db, Config(), NOW, NOW)
+    assert "⚠️" not in reply
+    [p] = manual.collect_telegram(db, NOW, Config())
+    assert (p.price, p.rating, p.claimed_discount, p.image) == (40, 4.8, 20, "https://img/1.jpg")
+    assert "%" not in writer.telegram_html(p, score_product(p, [], 7), "Frase.")
+
+
+@pytest.mark.parametrize("fields, warning", [
+    ("40 | cozinha", "Faltou a nota"), ("40 | cozinha | 4,8", "Sem o preço anterior"),
+    ("40 | cozinha | 4,8 | 45", "desconto declarado de 11.1%"), ("10 | cozinha | 4,8 | 50", "fora da faixa de preço")])
+def test_add_warns_what_is_missing_or_blocking(db, fields, warning):
+    reply = commands.handle(f"/add {ML_LINK} | Pote hermético de vidro | {fields}", db, Config(), NOW, NOW)
+    assert reply.startswith("Adicionado") and warning in reply
+
+
+@pytest.mark.parametrize("fields", ["40 | cozinha | 59,90", "40 | cozinha | 4,8 | 30", "40 | cozinha | | | foto.jpg"])
+def test_add_refuses_invalid_optional_fields(db, fields):
+    reply = commands.handle(f"/add {ML_LINK} | Pote hermético | {fields}", db, Config(), NOW, NOW)
+    assert reply.startswith("Não adicionei") and not db.manual_offers()
+
+
+def test_add_accepts_attached_photo(db):
+    message = {"chat": {"id": 1, "type": "private"}, "date": int(NOW.timestamp()),
+               "caption": f"/add {ML_LINK} | Pote hermético | 40", "photo": [{"file_id": "p"}, {"file_id": "g"}]}
+    telegram = FakeTelegram(updates=[{"update_id": 1, "message": message}])
+    assert commands.process(telegram, db, Config(telegram_admin="1"), NOW) == (1, 1)
+    assert manual.collect_telegram(db, NOW, Config())[0].image == "g"
 
 
 def test_only_admin_is_obeyed(db):
